@@ -15,8 +15,12 @@
 # app should be left out, not baked. Versions are compared as real semver and pre-releases are
 # ignored. Best-effort per app: a skip warns but does not fail the build. Review the build logs.
 #
-# Two forms are accepted per app id:
+# Three forms are accepted per app id:
 #   <id>            resolve the highest stable release for this NC major from the appstore.
+#   <id>=<version>  bake exactly this appstore release (must exist for this NC major, else the build
+#                   FAILS, unlike a plain <id> that only warns). Use it for apps whose next major
+#                   changes behaviour we depend on and must be upgraded deliberately, e.g.
+#                   integration_openai (config format and the patches in patch-apps.sh).
 #   <id>@<url>      download this exact tarball, bypassing the appstore. Use this for apps that
 #                   have NO appstore release for the current major but DO ship a compatible built
 #                   release tarball elsewhere (e.g. github.com/<org>/<app>/.../<app>.tar.gz).
@@ -50,14 +54,23 @@ echo "install-apps: fetching catalog ${API}"
 curl -fsSL "${API}" -o "${CATALOG}"
 
 for entry in ${APPS}; do
-  # Split optional pinned-url form "id@url".
+  # Split optional pinned-url form "id@url" or pinned-version form "id=version".
+  version=""
   case "${entry}" in
     *@*) app="${entry%%@*}"; url="${entry#*@}";;
+    *=*) app="${entry%%=*}"; url=""; version="${entry#*=}";;
     *)   app="${entry}";     url="";;
   esac
-  echo "install-apps: ${app}"
+  echo "install-apps: ${app}${version:+ (pinned ${version})}"
 
-  if [ -z "${url}" ]; then
+  if [ -n "${version}" ]; then
+    # Exactly this release for this major; a missing pin is a build error, not a skip.
+    url="$(jq -r --arg id "${app}" --arg v "${version}" '
+        [ .[] | select(.id == $id) ] | (.[0].releases // [])
+        | map(select(.version == $v)) | (first // {}) | .download // empty
+      ' "${CATALOG}")"
+    [ -n "${url}" ] || { echo "install-apps: ERROR ${app} ${version} has no NC${NC_MAJOR} release in the appstore"; exit 1; }
+  elif [ -z "${url}" ]; then
     # Highest STABLE release's download url for this major (semver compare, skip pre-releases).
     url="$(jq -r --arg id "${app}" '
         [ .[] | select(.id == $id) ] | (.[0].releases // [])
