@@ -34,6 +34,23 @@
 #     re-saves its rules and recreates one only on this error, so a rule deleted in Nextcloud (by
 #     hand, or by a database restore) would otherwise stay missing for good while the portal
 #     believes it is there: the plan pays and, with the gate above, cannot use AI.
+#   - A task without a user is refused (ai-addon.md 16.3). Stock isQuotaExceeded logs "Cannot check
+#     quota for anonymous user" and allows the call, so any code that schedules a task without a
+#     user would get unlimited use past the gate above.
+#
+# assistant (pinned 4.2.0; ai-addon.md 16.3): no AI entry points for a user the app is not enabled
+# for. Its listeners and capability run for every user whatever the group list (measured on 35.0.2
+# with a user outside it): the capability listed "Summarize using AI" for the desktop and mobile
+# clients, the Files page loaded the file actions, and every page loaded the Assistant script with
+# "enabled". Each now checks the app's group list first.
+#
+# mail (ai-addon.md 16.6): Mail's AI is one instance-wide switch (llm_processing).
+#   - Per-user check: llm_processing on, the assistant app enabled for the user (the portal's plan
+#     groups) and the user's own Assistant switch (Personal settings -> Assistant) not off. The Mail
+#     page's AI flags and every AI call (thread summary, suggested replies, event data, follow-up,
+#     message summaries) use it. The migrate Job sets llm_processing only when it finds this patch.
+#   - No AI on mail nobody opened: the listeners that summarise new mail and queue follow-up checks
+#     on sent mail return at once, and the follow-up flag is off.
 set -eu
 
 CUSTOM_APPS=/usr/src/nextcloud/custom_apps
@@ -97,13 +114,111 @@ if [ -d "${O}" ]; then
   CHK="${CHK}${TAB}${TAB}\$this->quotaRuleMapper->updateRule(\$id, "
   replace_once "${O}/lib/Service/QuotaRuleService.php" "${UPD}" "${CHK}"
 
+  # 5. A task without a user is refused instead of unlimited.
+  ANON="${TAB}${TAB}if (\$userId === null) {${NL}${TAB}${TAB}${TAB}\$this->logger->warning('Cannot check quota for anonymous user', ['app' => Application::APP_ID]);${NL}${TAB}${TAB}${TAB}return false;${NL}"
+  NOANON="${TAB}${TAB}if (\$userId === null) {${NL}${TAB}${TAB}${TAB}// gantara: a task without a user gets no AI (gantara-portal docs/ai-addon.md 16.3)${NL}"
+  NOANON="${NOANON}${TAB}${TAB}${TAB}\$this->logger->warning('Refused AI for a task without a user', ['app' => Application::APP_ID]);${NL}${TAB}${TAB}${TAB}return true;${NL}"
+  replace_once "${O}/lib/Service/OpenAiAPIService.php" "${ANON}" "${NOANON}"
+
   rm -f "${O}/appinfo/signature.json"
   for f in Service/OpenAiAPIService.php Service/QuotaRuleService.php TaskProcessing/SummaryProvider.php TaskProcessing/TopicsProvider.php; do
     php -l "${O}/lib/${f}" >/dev/null || { echo "patch-apps: ERROR ${f} does not parse after patching"; exit 1; }
   done
-  echo "patch-apps: integration_openai patched (quota gate, summary + topics prompts, rule update check)"
+  echo "patch-apps: integration_openai patched (quota gate, summary + topics prompts, rule update check, no-user tasks)"
 else
   echo "patch-apps: integration_openai not baked, skipped"
+fi
+
+# --- assistant --------------------------------------------------------------------------------
+A="${CUSTOM_APPS}/assistant"
+if [ -d "${A}" ]; then
+  TAB="$(printf '\t')"
+  NL='
+'
+  ENABLED="\\OCP\\Server::get(\\OCP\\App\\IAppManager::class)->isEnabledForUser(Application::APP_ID)"
+  NOTE="// gantara: no AI entry points for a user the app is not enabled for (gantara-portal docs/ai-addon.md 16.3)"
+
+  # 1. Capabilities: `enabled: false` and no client_integration (the Files menu entries).
+  ANONCAP="${TAB}${TAB}if (\$this->userId === null) {${NL}${TAB}${TAB}${TAB}return \$capabilities;${NL}${TAB}${TAB}}${NL}"
+  USERCAP="${ANONCAP}${TAB}${TAB}${NOTE}${NL}${TAB}${TAB}if (!${ENABLED}) {${NL}"
+  USERCAP="${USERCAP}${TAB}${TAB}${TAB}\$capabilities[Application::APP_ID]['enabled'] = false;${NL}${TAB}${TAB}${TAB}return \$capabilities;${NL}${TAB}${TAB}}${NL}"
+  replace_once "${A}/lib/Capabilities.php" "${ANONCAP}" "${USERCAP}"
+
+  # 2. Files page: no file actions or new-file entries.
+  EVT="${TAB}${TAB}if (!\$event instanceof LoadAdditionalScriptsEvent) {${NL}${TAB}${TAB}${TAB}return;${NL}${TAB}${TAB}}${NL}"
+  replace_once "${A}/lib/Listener/LoadAdditionalScriptsListener.php" "${EVT}" \
+    "${EVT}${TAB}${TAB}${NOTE}${NL}${TAB}${TAB}if (!${ENABLED}) {${NL}${TAB}${TAB}${TAB}return;${NL}${TAB}${TAB}}${NL}"
+
+  # 3. Every page: no Assistant script (the header button and its forms).
+  REF="${TAB}${TAB}\$this->eventDispatcher->dispatchTyped(new RenderReferenceEvent());${NL}"
+  replace_once "${A}/lib/Listener/BeforeTemplateRenderedListener.php" "${REF}" \
+    "${REF}${NL}${TAB}${TAB}${NOTE}${NL}${TAB}${TAB}if (!${ENABLED}) {${NL}${TAB}${TAB}${TAB}return;${NL}${TAB}${TAB}}${NL}"
+
+  rm -f "${A}/appinfo/signature.json"
+  for f in Capabilities.php Listener/LoadAdditionalScriptsListener.php Listener/BeforeTemplateRenderedListener.php; do
+    php -l "${A}/lib/${f}" >/dev/null || { echo "patch-apps: ERROR assistant ${f} does not parse after patching"; exit 1; }
+  done
+  echo "patch-apps: assistant patched (capability, Files entries and page script per user)"
+else
+  echo "patch-apps: assistant not baked, skipped"
+fi
+
+# --- mail -------------------------------------------------------------------------------------
+M="${CUSTOM_APPS}/mail"
+if [ -d "${M}" ]; then
+  TAB="$(printf '\t')"
+  NL='
+'
+  AI="${M}/lib/Service/AiIntegrations/AiIntegrationsService.php"
+  # 1. The per-user check. Its marker comment is what the migrate Job looks for before it sets
+  #    llm_processing, so an image without this patch keeps Mail's AI off.
+  GLOBAL="${TAB}public function isLlmProcessingEnabled(): bool {${NL}${TAB}${TAB}return \$this->appConfig->getValueBool(Application::APP_ID, ConfigLexicon::LLM_PROCESSING, false);${NL}${TAB}}${NL}"
+  PERUSER="${GLOBAL}${NL}${TAB}/**${NL}"
+  PERUSER="${PERUSER}${TAB} * gantara: per-user AI (gantara-portal docs/ai-addon.md 16.6). llm_processing on, the assistant app${NL}"
+  PERUSER="${PERUSER}${TAB} * enabled for the user (the portal's plan groups), and the user's own Assistant switch not off.${NL}${TAB} */${NL}"
+  PERUSER="${PERUSER}${TAB}public function isLlmProcessingEnabledForUser(?string \$userId): bool {${NL}"
+  PERUSER="${PERUSER}${TAB}${TAB}if (\$userId === null || !\$this->isLlmProcessingEnabled()) {${NL}${TAB}${TAB}${TAB}return false;${NL}${TAB}${TAB}}${NL}"
+  PERUSER="${PERUSER}${TAB}${TAB}\$user = \$this->userManager->get(\$userId);${NL}"
+  PERUSER="${PERUSER}${TAB}${TAB}if (\$user === null || !\\OCP\\Server::get(\\OCP\\App\\IAppManager::class)->isEnabledForUser('assistant', \$user)) {${NL}${TAB}${TAB}${TAB}return false;${NL}${TAB}${TAB}}${NL}"
+  PERUSER="${PERUSER}${TAB}${TAB}return \\OCP\\Server::get(\\OCP\\IConfig::class)->getUserValue(\$userId, 'assistant', 'assistant_enabled', '1') === '1';${NL}${TAB}}${NL}"
+  replace_once "${AI}" "${GLOBAL}" "${PERUSER}"
+
+  # Every AI call checks it first. requiresFollowUp has a multi-line signature.
+  guard() { # <signature line(s)> <user expression> <return value>
+    replace_once "${AI}" "$1" "$1${TAB}${TAB}if (!\$this->isLlmProcessingEnabledForUser($2)) {${NL}${TAB}${TAB}${TAB}return$3;${NL}${TAB}${TAB}}${NL}"
+  }
+  guard "${TAB}public function summarizeMessages(Account \$account, array \$messages): void {${NL}" "\$account->getUserId()" ""
+  guard "${TAB}public function summarizeThread(Account \$account, string \$threadId, array \$messages, string \$currentUserId): ?string {${NL}" "\$currentUserId" " null"
+  guard "${TAB}public function generateEventData(Account \$account, string \$threadId, array \$messages, string \$currentUserId): ?EventData {${NL}" "\$currentUserId" " null"
+  guard "${TAB}public function getSmartReply(Account \$account, Mailbox \$mailbox, Message \$message, string \$currentUserId): ?array {${NL}" "\$currentUserId" " []"
+  guard "${TAB}${TAB}string \$currentUserId,${NL}${TAB}): bool {${NL}" "\$currentUserId" " false"
+
+  # 2. The Mail page's AI flags, for the user viewing it. Follow-up stays off: it is background AI.
+  PC="${M}/lib/Controller/PageController.php"
+  for state in llm_summaries_available llm_translation_enabled llm_freeprompt_available; do
+    replace_once "${PC}" "${TAB}${TAB}${TAB}'${state}',${NL}${TAB}${TAB}${TAB}\$this->aiIntegrationsService->isLlmProcessingEnabled() &&" \
+      "${TAB}${TAB}${TAB}'${state}',${NL}${TAB}${TAB}${TAB}\$this->aiIntegrationsService->isLlmProcessingEnabledForUser(\$this->userId) &&"
+  done
+  replace_once "${PC}" "${TAB}${TAB}${TAB}'llm_followup_available',${NL}${TAB}${TAB}${TAB}\$this->aiIntegrationsService->isLlmProcessingEnabled()${NL}" \
+    "${TAB}${TAB}${TAB}'llm_followup_available',${NL}${TAB}${TAB}${TAB}// gantara: no follow-up checks, they are background AI (gantara-portal docs/ai-addon.md 16.6)${NL}${TAB}${TAB}${TAB}false && \$this->aiIntegrationsService->isLlmProcessingEnabled()${NL}"
+
+  # 3. No AI on mail nobody opened: the two background listeners return at once.
+  BG="${TAB}${TAB}// gantara: no AI on mail nobody opened (gantara-portal docs/ai-addon.md 16.6)${NL}${TAB}${TAB}return;${NL}"
+  SUMH="${TAB}public function handle(Event \$event): void {${NL}${TAB}${TAB}if (\$this->appConfig->getAppValueBool(ConfigLexicon::LLM_PROCESSING, false) === false) {${NL}"
+  replace_once "${M}/lib/Listener/NewMessagesSummarizeListener.php" "${SUMH}" \
+    "${TAB}public function handle(Event \$event): void {${NL}${BG}${TAB}${TAB}if (\$this->appConfig->getAppValueBool(ConfigLexicon::LLM_PROCESSING, false) === false) {${NL}"
+  FUPH="${TAB}public function handle(Event \$event): void {${NL}${TAB}${TAB}if (!(\$event instanceof NewMessagesSynchronized)) {${NL}"
+  replace_once "${M}/lib/Listener/FollowUpClassifierListener.php" "${FUPH}" \
+    "${TAB}public function handle(Event \$event): void {${NL}${BG}${TAB}${TAB}if (!(\$event instanceof NewMessagesSynchronized)) {${NL}"
+
+  rm -f "${M}/appinfo/signature.json"
+  for f in Service/AiIntegrations/AiIntegrationsService.php Controller/PageController.php \
+           Listener/NewMessagesSummarizeListener.php Listener/FollowUpClassifierListener.php; do
+    php -l "${M}/lib/${f}" >/dev/null || { echo "patch-apps: ERROR mail ${f} does not parse after patching"; exit 1; }
+  done
+  echo "patch-apps: mail patched (per-user AI, no background AI)"
+else
+  echo "patch-apps: mail not baked, skipped"
 fi
 
 echo "patch-apps: done"
