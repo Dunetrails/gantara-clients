@@ -41,7 +41,7 @@
 
 # PHP2Shell (CVE-2026-109618/CVE-2026-109619): 35.0.1 and older bases ship PHP 8.5.11, which is
 # vulnerable. Build from 35.0.2-fpm (PHP 8.5.12) or newer.
-ARG NEXTCLOUD_TAG=35.0.2-fpm
+ARG NEXTCLOUD_TAG=35.0.3-fpm
 FROM nextcloud:${NEXTCLOUD_TAG}
 
 # Space-separated app ids to bake in. Keep this aligned with the tenant's plan app set
