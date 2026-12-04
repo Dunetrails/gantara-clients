@@ -144,7 +144,7 @@ jobs:
 
       - name: Attach the AppImage to a GitHub Release
         if: inputs.release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: desktop-${{ github.event.inputs.desktop_ref }}
           name: Gantara Desktop ${{ github.event.inputs.desktop_ref }}
@@ -280,7 +280,7 @@ jobs:
 
       - name: Attach installer to GitHub Release
         if: inputs.release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: desktop-${{ github.event.inputs.desktop_ref }}
           name: Gantara Desktop ${{ github.event.inputs.desktop_ref }}
@@ -542,7 +542,7 @@ jobs:
 
       - name: Attach the package to the GitHub Release
         if: inputs.release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: desktop-${{ github.event.inputs.desktop_ref }}
           name: Gantara Desktop ${{ github.event.inputs.desktop_ref }}
