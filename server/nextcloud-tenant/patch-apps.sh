@@ -29,6 +29,11 @@
 #     mistral-small-2603: the summary wording below was right 45/45 (English, with and without the
 #     bullet/sentence format suffixes, Dutch, French); a softer "reply in the same language" wording
 #     still drifted ~1 in 10 on English. The topics wording was right 37/37.
+#   - Headline prompt. Stock sends "Give me the headline of the following text ..." and the text as
+#     one user message. mistral-small-2603 then returns the headline the text "already has": the
+#     greeting ("Beste mevrouw De Smet,"), the first sentence, or the whole text when it is short
+#     (1 usable headline in 10 texts, 8 December 2026). The wording below, as a system prompt, gave
+#     30/30 headlines about the content, in the language of the text (Dutch, French, English).
 #   - Updating a quota rule that does not exist fails. Stock updateRule runs an UPDATE that matches
 #     nothing and still answers 200 (and inserts entity rows for the missing rule). The portal
 #     re-saves its rules and recreates one only on this error, so a rule deleted in Nextcloud (by
@@ -105,6 +110,19 @@ if [ -d "${O}" ]; then
     "\$topicsSystemPrompt = 'Extract topics from the following text. Detect the language of the text. Use the same language as the text. Output only the topics, comma separated.';" \
     "\$topicsSystemPrompt = 'Extract the topics of the user\\'s text. Reply in the same language as the user\\'s text. Output only the topics, comma separated.';"
 
+  # 3b. Headline: the instruction becomes a system prompt with a wording Mistral follows. The plain
+  #     completion path (not used with Mistral) keeps the instruction in front of the text.
+  H="${O}/lib/TaskProcessing/HeadlineProvider.php"
+  replace_once "${H}" \
+    "\$prompt = 'Give me the headline of the following text in its original language. Do not output the language. Output only the headline without any quotes or additional punctuation.' . \"\\n\\n\" . \$prompt;" \
+    "\$headlineSystemPrompt = 'Write a headline for the user\\'s text: one short line of at most ten words that says what the text is about. Write it in the language of the text: English text gets an English headline, Dutch text a Dutch headline, and so on. Never translate. Do not use the greeting or the first line of the text as the headline. Only return the headline, without quotes and without a full stop at the end.';"
+  replace_once "${H}" \
+    "createChatCompletion(\$userId, \$model, \$prompt, null, null, 1, \$maxTokens);" \
+    "createChatCompletion(\$userId, \$model, \$prompt, \$headlineSystemPrompt, null, 1, \$maxTokens);"
+  replace_once "${H}" \
+    "createCompletion(\$userId, \$prompt, 1, \$model, \$maxTokens);" \
+    "createCompletion(\$userId, \$headlineSystemPrompt . \"\\n\\n\" . \$prompt, 1, \$model, \$maxTokens);"
+
   # 4. Updating a rule that does not exist is an error (HTTP 400 "Rule not found"), not a silent no-op.
   UPD="${TAB}${TAB}\$this->validateEntities(\$rule['entities']);${NL}${TAB}${TAB}\$this->quotaRuleMapper->updateRule(\$id, "
   CHK="${TAB}${TAB}\$this->validateEntities(\$rule['entities']);${NL}"
@@ -121,10 +139,10 @@ if [ -d "${O}" ]; then
   replace_once "${O}/lib/Service/OpenAiAPIService.php" "${ANON}" "${NOANON}"
 
   rm -f "${O}/appinfo/signature.json"
-  for f in Service/OpenAiAPIService.php Service/QuotaRuleService.php TaskProcessing/SummaryProvider.php TaskProcessing/TopicsProvider.php; do
+  for f in Service/OpenAiAPIService.php Service/QuotaRuleService.php TaskProcessing/SummaryProvider.php TaskProcessing/TopicsProvider.php TaskProcessing/HeadlineProvider.php; do
     php -l "${O}/lib/${f}" >/dev/null || { echo "patch-apps: ERROR ${f} does not parse after patching"; exit 1; }
   done
-  echo "patch-apps: integration_openai patched (quota gate, summary + topics prompts, rule update check, no-user tasks)"
+  echo "patch-apps: integration_openai patched (quota gate, summary + topics + headline prompts, rule update check, no-user tasks)"
 else
   echo "patch-apps: integration_openai not baked, skipped"
 fi
