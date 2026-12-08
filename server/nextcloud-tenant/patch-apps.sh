@@ -34,6 +34,23 @@
 #     greeting ("Beste mevrouw De Smet,"), the first sentence, or the whole text when it is short
 #     (1 usable headline in 10 texts, 8 December 2026). The wording below, as a system prompt, gave
 #     30/30 headlines about the content, in the language of the text (Dutch, French, English).
+#   - Topics, second round (8 December 2026): the wording above listed 17 keywords for a short set
+#     of notes, deadlines included. It now asks for the main topics, at most seven, without dates,
+#     amounts or names: 12/12 lists of 4 to 7 topics in the language of the text.
+#   - Proofread prompt. Stock explains every correction in English whatever the language of the
+#     text, lists "mistakes" in a correct text (9/9 runs on correct Dutch, French and English) and
+#     suggests notations ("euros" -> "€"). Asking for reasons in the language of the text did not
+#     hold on mistral-small-2603: four wordings gave English or Dutch reasons for French and German
+#     text in about 4 runs out of 10. So the list has no reasons now: one "wrong → correct" line per
+#     mistake, "OK" when there are none. 21/21 runs in that form (Dutch, French, English, German);
+#     correct Dutch and French text gave "OK" 6/6. Known leftover: British "works" is still
+#     "corrected" to "work".
+#   - Free prompt (core:text2text) system prompt. Stock sends none. Asked for something it cannot
+#     know ("what was our association's turnover last year?"), the model wrote a page about French
+#     tax forms. With the prompt it says in one or two sentences that it cannot see the user's data
+#     and asks to paste it (4/4); writing, summarising and translation prompts were unaffected
+#     (5/5). The Assistant chat gets the same sentences through its common_user_instructions
+#     setting (ApplicationSet), since its instructions are configuration.
 #   - Updating a quota rule that does not exist fails. Stock updateRule runs an UPDATE that matches
 #     nothing and still answers 200 (and inserts entity rows for the missing rule). The portal
 #     re-saves its rules and recreates one only on this error, so a rule deleted in Nextcloud (by
@@ -108,7 +125,7 @@ if [ -d "${O}" ]; then
   # 3. Topics system prompt (chat endpoint path, the one used with Mistral).
   replace_once "${O}/lib/TaskProcessing/TopicsProvider.php" \
     "\$topicsSystemPrompt = 'Extract topics from the following text. Detect the language of the text. Use the same language as the text. Output only the topics, comma separated.';" \
-    "\$topicsSystemPrompt = 'Extract the topics of the user\\'s text. Reply in the same language as the user\\'s text. Output only the topics, comma separated.';"
+    "\$topicsSystemPrompt = 'Extract the main topics of the user\\'s text: at most seven, each one to three words. Leave out dates, amounts, deadlines and names of people. Reply in the same language as the user\\'s text. Output only the topics, comma separated.';"
 
   # 3b. Headline: the instruction becomes a system prompt with a wording Mistral follows. The plain
   #     completion path (not used with Mistral) keeps the instruction in front of the text.
@@ -122,6 +139,35 @@ if [ -d "${O}" ]; then
   replace_once "${H}" \
     "createCompletion(\$userId, \$prompt, 1, \$model, \$maxTokens);" \
     "createCompletion(\$userId, \$headlineSystemPrompt . \"\\n\\n\" . \$prompt, 1, \$model, \$maxTokens);"
+
+  # 3c. Proofread: one "wrong → correct" line per mistake, no explanations, "OK" when there are none.
+  P="${O}/lib/TaskProcessing/ProofreadProvider.php"
+  KEEP=" Only list real mistakes: do not list words, numbers or notations that are already correct, do not change formal or informal address (je, u, tu, vous), and do not suggest style or formatting preferences."
+  replace_once "${P}" \
+    "'minimal' => 'List only grammatical and spelling errors that clearly affect meaning or readability, and list how to correct them.'," \
+    "'minimal' => 'List only the spelling and grammar mistakes that clearly affect meaning or readability, and how to correct them.${KEEP}',"
+  replace_once "${P}" \
+    "'strict' => 'List every conceivable issue, including minor grammar rules, and list how to correct them. Also flag redundancy, and phrasing that could be clearer.'," \
+    "'strict' => 'List every issue, including minor grammar rules, and how to correct it. Also flag redundancy and phrasing that could be clearer.',"
+  replace_once "${P}" \
+    "default => 'List all spelling and grammar mistakes and list how to correct them.'," \
+    "default => 'List all spelling and grammar mistakes and how to correct them.${KEEP}',"
+  replace_once "${P}" \
+    "return 'Proofread the following text. ' . \$instruction . ' Output only the list.';" \
+    "return 'Proofread the user\\'s text. ' . \$instruction . ' Output one line per mistake and nothing else, in this form: wrong → correct. On the left put only the wrong word, or the few words needed to show the mistake (never a whole sentence), exactly as written. On the right put the correction of those words. Do not add explanations, comments or the corrected text. If there are no mistakes, output only: OK';"
+
+  # 3d. Free prompt: a system prompt that says what the model cannot see (both chat paths, streamed
+  #     and not). The plain completion path (not used with Mistral) is left as it is.
+  T2T="${O}/lib/TaskProcessing/TextToTextProvider.php"
+  replace_once "${T2T}" \
+    "${TAB}${TAB}\$prompt = \$input['input'];${NL}" \
+    "${TAB}${TAB}\$prompt = \$input['input'];${NL}${TAB}${TAB}// gantara: the model sees only the message (gantara-portal docs/ai-addon.md 7.5)${NL}${TAB}${TAB}\$gantaraSystemPrompt = 'You cannot see the user\\'s files, mail, calendar, contacts or any other data in this workspace, and you cannot look things up online. You only know what the user writes or pastes into the message. If a request needs information you do not have, say so in one or two sentences and ask the user to paste it. Do not guess, and do not make up figures, names or dates.';${NL}"
+  replace_once "${T2T}" \
+    "createStreamedChatCompletion(\$userId, \$model, \$prompt, null, null, 1, \$maxTokens);" \
+    "createStreamedChatCompletion(\$userId, \$model, \$prompt, \$gantaraSystemPrompt, null, 1, \$maxTokens);"
+  replace_once "${T2T}" \
+    "createChatCompletion(\$userId, \$model, \$prompt, null, null, 1, \$maxTokens);" \
+    "createChatCompletion(\$userId, \$model, \$prompt, \$gantaraSystemPrompt, null, 1, \$maxTokens);"
 
   # 4. Updating a rule that does not exist is an error (HTTP 400 "Rule not found"), not a silent no-op.
   UPD="${TAB}${TAB}\$this->validateEntities(\$rule['entities']);${NL}${TAB}${TAB}\$this->quotaRuleMapper->updateRule(\$id, "
@@ -139,10 +185,10 @@ if [ -d "${O}" ]; then
   replace_once "${O}/lib/Service/OpenAiAPIService.php" "${ANON}" "${NOANON}"
 
   rm -f "${O}/appinfo/signature.json"
-  for f in Service/OpenAiAPIService.php Service/QuotaRuleService.php TaskProcessing/SummaryProvider.php TaskProcessing/TopicsProvider.php TaskProcessing/HeadlineProvider.php; do
+  for f in Service/OpenAiAPIService.php Service/QuotaRuleService.php TaskProcessing/SummaryProvider.php TaskProcessing/TopicsProvider.php TaskProcessing/HeadlineProvider.php TaskProcessing/ProofreadProvider.php TaskProcessing/TextToTextProvider.php; do
     php -l "${O}/lib/${f}" >/dev/null || { echo "patch-apps: ERROR ${f} does not parse after patching"; exit 1; }
   done
-  echo "patch-apps: integration_openai patched (quota gate, summary + topics + headline prompts, rule update check, no-user tasks)"
+  echo "patch-apps: integration_openai patched (quota gate, summary + topics + headline + proofread + free prompts, rule update check, no-user tasks)"
 else
   echo "patch-apps: integration_openai not baked, skipped"
 fi
