@@ -45,6 +45,14 @@ class Policy {
 		return $this->subject() !== null;
 	}
 
+	/**
+	 * Whether the instance applies the rule at all, signed in or not. For public pages (a Polls
+	 * link), where isActive() is false because nobody is signed in.
+	 */
+	public function isolated(): bool {
+		return $this->shareManager->shareWithGroupMembersOnly();
+	}
+
 	public function isAdmin(): bool {
 		$me = $this->subject();
 		return $me !== null && $this->groupManager->isAdmin($me->getUID());

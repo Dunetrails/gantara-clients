@@ -3,15 +3,23 @@
 	xsi:noNamespaceSchemaLocation="https://apps.nextcloud.com/schema/apps/info.xsd">
 	<id>gantara_isolation</id>
 	<name>Gantara isolation</name>
-	<summary>Applies the Files sharing rule (share with group members only) to DAV principals, DAV sharing and Deck</summary>
+	<summary>Applies the Files sharing rule (share with group members only) to DAV principals, DAV sharing, Deck, Talk, Forms, Polls and Tables</summary>
 	<description><![CDATA[With "Restrict users to only share with users in their groups" on, Files sharing only lets two
 accounts see each other when they share a group outside the exclusion list. This app applies the
 same rule to CalDAV/CardDAV principals and homes, calendar and address book sharing, calendar
 delegation, group principals and Deck board sharing, transfer, cloning and import, and makes the
-provisioning API's user lookup answer the same for invisible and unknown accounts. It does nothing
-when the setting is off or nobody is signed in. Gantara enables it on the shared instance only
+provisioning API's user lookup answer the same for invisible and unknown accounts. In Talk it
+refuses adding users and groups outside the user's groups, open (listed) conversations, e-mail
+invitations and bans that would reveal a name, and hides mentions of accounts the reader may not
+see; an admin-only API sets who may use Talk at all. In Forms, Polls and Tables it refuses
+sharing and ownership transfers outside the user's groups, forms and polls open to every account,
+Polls' public links, e-mail invitations and public name check, and Tables' user/group columns. In
+Calendar it answers the public booking-page index like an unknown account for every uid, and
+limits booking pages to the groups an admin-only API lists. It does nothing when the setting is
+off, nor while nobody is signed in except on Polls' public name, e-mail and registration endpoints
+and Calendar's public booking pages. Gantara enables it on the shared instance only
 (docs/plans.md, "Contacts and calendar on the shared instance").]]></description>
-	<version>1.0.0</version>
+	<version>1.3.0</version>
 	<licence>agpl</licence>
 	<author>Dunetrails</author>
 	<namespace>GantaraIsolation</namespace>
