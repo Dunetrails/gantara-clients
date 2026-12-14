@@ -11,6 +11,7 @@ namespace OCA\GantaraIsolation\Dav;
 
 use OCA\DAV\DAV\Sharing\IShareable;
 use OCA\DAV\DAV\Sharing\Xml\ShareRequest;
+use OCA\GantaraIsolation\Service\FreePlan;
 use OCA\GantaraIsolation\Service\Policy;
 use OCA\GantaraIsolation\Service\Rule;
 use OCP\IUserManager;
@@ -45,11 +46,17 @@ use Sabre\HTTP\ResponseInterface;
  *    always revoke.
  *  - Calendar delegation (calendar-proxy-* group-member-set) fails like an unknown principal.
  *  - The ACL method is refused (Sabre's ACL plugin would report which principals exist).
+ *  - An account below the public-sharing floor (FreePlan) may not publish a calendar or set the
+ *    collaborators of a Photos album: neither goes through the share manager, so the share
+ *    listener never sees them. Photos stores an album's public link as a collaborator.
  *
  * Nothing happens when shareapi_only_share_with_group_members is off or nobody is signed in.
  */
 class IsolationPlugin extends ServerPlugin {
 	private const NS_OWNCLOUD = 'http://owncloud.org/ns';
+	private const NS_CALENDARSERVER = 'http://calendarserver.org/ns/';
+	/** OCA\Photos\Sabre\PropFindPlugin::COLLABORATORS_PROPERTYNAME */
+	private const PHOTOS_COLLABORATORS = '{http://nextcloud.org/ns}collaborators';
 	private const PROXY_NODES = ['calendar-proxy-read', 'calendar-proxy-write'];
 	private ?Server $server = null;
 	/** @var array<string, string>|null */
@@ -60,6 +67,7 @@ class IsolationPlugin extends ServerPlugin {
 		private Policy $policy,
 		private IUserManager $userManager,
 		private LoggerInterface $logger,
+		private FreePlan $freePlan,
 	) {
 	}
 
@@ -142,6 +150,9 @@ class IsolationPlugin extends ServerPlugin {
 	 */
 	public function propPatch(string $path, PropPatch $propPatch): void {
 		$mutations = $propPatch->getMutations();
+		if (array_key_exists(self::PHOTOS_COLLABORATORS, $mutations) && $this->freePlan->restrictsSignedIn()) {
+			throw new Forbidden($this->freePlan->message());
+		}
 		$value = $mutations['{DAV:}group-member-set'] ?? null;
 		if (!$value instanceof Href || !$this->policy->isActive()) {
 			return;
@@ -168,7 +179,10 @@ class IsolationPlugin extends ServerPlugin {
 		}
 	}
 
-	/** Drops share invitations to principals the user may not share with. */
+	/**
+	 * Drops share invitations to principals the user may not share with, and refuses publishing a
+	 * calendar below the public-sharing floor.
+	 */
 	public function httpPost(RequestInterface $request, ResponseInterface $response): ?bool {
 		$contentType = (string)$request->getHeader('Content-Type');
 		if ((!str_contains($contentType, 'application/xml') && !str_contains($contentType, 'text/xml'))
@@ -181,6 +195,10 @@ class IsolationPlugin extends ServerPlugin {
 			$message = $this->server->xml->parse($body, $request->getUrl(), $documentType);
 		} catch (\Throwable) {
 			return null;
+		}
+		if ($documentType === '{' . self::NS_CALENDARSERVER . '}publish-calendar' && $this->freePlan->restrictsSignedIn()) {
+			// Core's own answer while public links are off for the whole instance.
+			throw new Forbidden('Publishing calendars via link is not allowed');
 		}
 		if ($documentType !== '{' . self::NS_OWNCLOUD . '}share' || !$message instanceof ShareRequest) {
 			return null;

@@ -12,6 +12,7 @@ namespace OCA\GantaraIsolation\AppInfo;
 use OCA\DAV\Events\SabrePluginAddEvent;
 use OCA\GantaraIsolation\Listener\DeckAclCreatedListener;
 use OCA\GantaraIsolation\Listener\SabrePluginAddListener;
+use OCA\GantaraIsolation\Listener\ShareCreatedListener;
 use OCA\GantaraIsolation\Listener\TalkAttendeesAddedListener;
 use OCA\GantaraIsolation\Listener\TalkListableListener;
 use OCA\GantaraIsolation\Listener\TalkMentionListener;
@@ -26,6 +27,7 @@ use OCP\AppFramework\App;
 use OCP\AppFramework\Bootstrap\IBootContext;
 use OCP\AppFramework\Bootstrap\IBootstrap;
 use OCP\AppFramework\Bootstrap\IRegistrationContext;
+use OCP\Share\Events\BeforeShareCreatedEvent;
 
 class Application extends App implements IBootstrap {
 	public const APP_ID = 'gantara_isolation';
@@ -46,6 +48,8 @@ class Application extends App implements IBootstrap {
 		$context->registerMiddleware(PollsMiddleware::class, true);
 		$context->registerMiddleware(TablesMiddleware::class, true);
 		$context->registerMiddleware(CalendarMiddleware::class, true);
+		// The public-sharing floor (FreePlan): Files links, file requests and shares by e-mail.
+		$context->registerEventListener(BeforeShareCreatedEvent::class, ShareCreatedListener::class);
 		$context->registerEventListener(DeckAclCreatedListener::EVENT, DeckAclCreatedListener::class);
 		// Talk's events, by name: they are only dispatched while Talk is installed.
 		$context->registerEventListener(TalkMentionListener::EVENT, TalkMentionListener::class, TalkMentionListener::PRIORITY);

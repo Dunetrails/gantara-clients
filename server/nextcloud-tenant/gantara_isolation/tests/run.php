@@ -17,10 +17,12 @@ declare(strict_types=1);
 require __DIR__ . '/../lib/Service/Rule.php';
 require __DIR__ . '/../lib/Service/TalkRule.php';
 require __DIR__ . '/../lib/Service/CollabRule.php';
+require __DIR__ . '/../lib/Service/FreeRule.php';
 
 use OCA\GantaraIsolation\Service\Rule;
 use OCA\GantaraIsolation\Service\TalkRule;
 use OCA\GantaraIsolation\Service\CollabRule;
+use OCA\GantaraIsolation\Service\FreeRule;
 
 $failures = 0;
 $count = 0;
@@ -211,6 +213,20 @@ check('booking: no groups', false, CollabRule::onGroupList([], ['admin', 'gid-te
 check('booking: unreadable list is admin only', false, CollabRule::onGroupList(['gid-team'], 'gid-team', 'admin'));
 check('booking: junk entries ignored', false, CollabRule::onGroupList(['1'], [1, null, ['gid'], ''], 'admin'));
 check('booking: empty gid never matches', false, CollabRule::onGroupList([''], [''], 'admin'));
+
+// --- public-sharing floor (FreePlan) --------------------------------------------------------
+$gb = 1024 ** 3;
+foreach ([3 => true, 4 => true, 6 => true, 9 => true, 0 => false, 1 => false, 7 => false, 10 => false, 12 => false] as $type => $out) {
+	check("free: share type {$type} leaves the instance", $out, FreeRule::leavesInstance($type));
+}
+check('free: 5 GB under a 10 GB floor', true, FreeRule::belowFloor(5 * $gb, false, 10 * $gb));
+check('free: instance default 1 GB', true, FreeRule::belowFloor(1 * $gb, false, 10 * $gb));
+check('free: zero quota', true, FreeRule::belowFloor(0, false, 10 * $gb));
+check('free: exactly the floor', false, FreeRule::belowFloor(10 * $gb, false, 10 * $gb));
+check('free: 200 GB', false, FreeRule::belowFloor(200 * $gb, false, 10 * $gb));
+check('free: float quota above', false, FreeRule::belowFloor(2048.0 * $gb, false, 10 * $gb));
+check('free: unlimited', false, FreeRule::belowFloor(null, true, 10 * $gb));
+check('free: unreadable quota is below', true, FreeRule::belowFloor(null, false, 10 * $gb));
 
 echo "{$count} checks, {$failures} failed\n";
 exit($failures === 0 ? 0 : 1);
