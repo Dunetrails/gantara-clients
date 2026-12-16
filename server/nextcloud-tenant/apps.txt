@@ -1,0 +1,56 @@
+# The appstore apps baked into the tenant image, each at a fixed version.
+#
+# The build workflow (.github/workflows/build-nextcloud-tenant.yml) reads this file. Because every
+# version is fixed here, building twice gives the same apps, and a rebuild for a change of our own
+# (a gantara_* app, patch-apps.sh, the Dockerfile) upgrades nothing: the pods are replaced one at a
+# time and no user notices. An image with a newer version of ANY app makes the old pods answer 503
+# for minutes after the migrate Job has upgraded the database (docs/nextcloud-upgrade.md,
+# "A rebuild that changes no app version").
+#
+# To update an app: raise its version here in a PR, build a new image, publish a notice
+# (docs/maintenance-notice.md) and roll it out in the evening. `python3
+# scripts/nextcloud-app-updates.py` lists what the appstore has that is newer.
+#
+# Rules:
+#   - One `id=version` per line. A line without a version fails the build.
+#   - Never lower a version that a tenant already runs: Nextcloud refuses an app older than the
+#     version in its database (docs/nextcloud-upgrade.md, "Roll forward, never back").
+#   - Only NON-shipped apps (what Nextcloud Server bundles is in the base image already).
+#   - The gantara_* apps are not listed: they come from this repo (Dockerfile COPY).
+#
+# State 2026-12-16: these are the versions of image 35.0.4-all-fpm-3 (dunetrails). app and yogalife
+# run 35.0.4-all-fpm-4, which is the same except contacts 8.10.1 and mail 5.13.6; the next image
+# they take upgrades those two apps, so that rollout is an update (notice, evening).
+
+calendar=6.7.1
+contacts=8.10.2
+notes=6.1.2
+deck=1.19.0
+forms=5.5.0
+polls=9.3.0
+collectives=4.8.0
+# Client push. The notify_push binary in the pods comes from this app.
+notify_push=1.5.1
+# Both office connectors are baked, so a tenant can switch office.engine without a rebuild; only
+# the engine's app is enabled (docs/euro-office.md).
+onlyoffice=10.2.1
+eurooffice=11.0.7
+user_oidc=8.13.0
+spreed=25.0.9
+# patch-apps.sh patches mail (per-user AI, no background AI): check the patch still applies.
+mail=5.13.7
+previewgenerator=5.15.0
+theming_customcss=1.22.0
+# Upstream name "Team Folders": backs the Gantara Hub shared workspace.
+groupfolders=23.0.3
+integration_google=4.4.0
+integration_onedrive=3.7.0
+# Enabled by the team and enterprise plans.
+tasks=0.18.1
+# Baked but in no plan's app list: disabled until a tenant enables it.
+tables=2.5.0
+# The AI assistant (gantara-portal docs/ai-addon.md). integration_openai 6.x changes its config
+# format and patch-apps.sh targets 5.0.0: an upgrade is a deliberate change (re-run the Phase 0
+# isolation test). Enabled only where the customer file sets aiByPortal.
+assistant=4.2.0
+integration_openai=5.0.0
