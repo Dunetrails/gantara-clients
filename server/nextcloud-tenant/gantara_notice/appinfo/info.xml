@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<info xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:noNamespaceSchemaLocation="https://apps.nextcloud.com/schema/apps/info.xsd">
+	<id>gantara_notice</id>
+	<name>Gantara notice</name>
+	<summary>Shows the platform notice (a planned or running update) as a banner to signed-in users</summary>
+	<description><![CDATA[Reads the platform notice from a file the platform mounts into the pod
+(/etc/gantara/notice/notice.json, written in Git: k8s-platform-ovh
+clusters/prod/apps/maintenance-page/notice.yaml) and shows its text as a banner below the header,
+in the user's language (English, Dutch or French), between the notice's "from" and "until". The
+user can close the banner; it stays closed for that notice in that browser. Without the file, with
+empty texts or outside the window the app does nothing. It has no settings, stores nothing and
+adds no API (k8s-platform-ovh docs/maintenance-notice.md).]]></description>
+	<version>1.0.0</version>
+	<licence>agpl</licence>
+	<author>Dunetrails</author>
+	<namespace>GantaraNotice</namespace>
+	<category>tools</category>
+	<bugs>https://github.com/Dunetrails/k8s-platform-ovh/issues</bugs>
+	<dependencies>
+		<nextcloud min-version="35" max-version="35"/>
+	</dependencies>
+</info>

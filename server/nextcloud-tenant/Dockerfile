@@ -62,6 +62,11 @@ COPY gantara_isolation/ /usr/src/nextcloud/custom_apps/gantara_isolation/
 # "Nextcloud Mail on the shared instance"). Like gantara_isolation: no signature.json, tests/ kept out
 # of the image, enabled by the migrate Job on mailByPortal tenants only.
 COPY gantara_mail/ /usr/src/nextcloud/custom_apps/gantara_mail/
+# Our own app: shows the platform notice (a planned or running update, written in Git in
+# clusters/prod/apps/maintenance-page/notice.yaml) as a banner to signed-in users
+# (gantara_notice/appinfo/info.xml, docs/maintenance-notice.md). Like the two above: no
+# signature.json, tests/ kept out of the image. The migrate Job enables it on every tenant.
+COPY gantara_notice/ /usr/src/nextcloud/custom_apps/gantara_notice/
 # jq/curl are only needed at build time to resolve+fetch app tarballs; purge them after so the
 # runtime image stays the stock image plus the baked custom_apps (no extra runtime surface).
 # apt-get upgrade: the nextcloud:<tag> base is only republished occasionally, so its Debian
