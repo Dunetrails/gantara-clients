@@ -5,24 +5,22 @@ name: "Build: Nextcloud tenant image"
 # custom_apps at build time (images/nextcloud-tenant/), so runtime pods need no app install and
 # no shared app PVC.
 #
-# Manual trigger: pick the base Nextcloud tag and a NEW image_tag, then set the resulting tag in
-# the tenant's customer file (stateless.image) and run a sync. The apps and their versions come
-# from images/nextcloud-tenant/apps.txt, so the same commit always bakes the same apps. The Nextcloud
-# version is derived from the image at runtime, so there is no separate version field to update.
+# Manual trigger: pick a NEW image_tag, then set the resulting tag in the tenant's customer file
+# (stateless.image) and run a sync. The base image (with its digest) comes from the FROM line of
+# images/nextcloud-tenant/Dockerfile and the apps and their versions from
+# images/nextcloud-tenant/apps.txt, so the same commit always builds on the same base and bakes the
+# same apps. The Nextcloud version is derived from the image at runtime, so there is no separate
+# version field to update.
 
 on:
   workflow_dispatch:
     inputs:
-      nextcloud_tag:
-        description: "Base nextcloud image tag. Use the -apache variant for webServer=apache tenants (default) or the -fpm variant for webServer=fpm tenants (docs/ha-nextcloud-fpm.md). The flavor of stateless.image MUST match the tenant's stateless.webServer."
-        required: true
-        default: "35.0.4-fpm"
       apps:
         description: "Leave EMPTY: the apps and their fixed versions come from images/nextcloud-tenant/apps.txt, so a rebuild upgrades no app (an image with a newer app version interrupts the tenant for minutes, docs/nextcloud-upgrade.md). To update an app, change that file in a PR. Fill this in only for a one-off test build: space-separated app ids, as id=version, id@url or a bare id (newest release)."
         required: false
         default: ""
       image_tag:
-        description: "NEW tag to publish (e.g. 35.0.2-all-fpm-2). No default. Bump the suffix for a rebuild so the new digest gets a NEW tag (a moved tag won't reliably re-pull / re-sync). Keep 'apache'/'fpm' in the tag to match the base you built from. Refused if any clusters/prod/apps/customers/*.yaml references it, or if it already exists in GHCR (unless overwrite)."
+        description: "NEW tag to publish (e.g. 35.0.2-all-fpm-2); it must start with the Nextcloud version of the base in the Dockerfile's FROM line. No default. Bump the suffix for a rebuild so the new digest gets a NEW tag (a moved tag won't reliably re-pull / re-sync). Keep 'apache'/'fpm' in the tag to match the base you built from. Refused if any clusters/prod/apps/customers/*.yaml references it, or if it already exists in GHCR (unless overwrite)."
         required: true
       overwrite:
         description: "Allow replacing a tag that already exists in GHCR but no customer file references. Never bypasses the in-use check: a tag in stateless.image is always refused."
@@ -105,6 +103,41 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # The base image. It comes from the Dockerfile, with a digest, so a rebuild cannot pick up a
+      # base that Docker Hub republished under the same tag (docs/nextcloud-upgrade.md, "The base
+      # image is fixed by its digest"). image_tag must name the same Nextcloud version, so a tag
+      # never claims another version than the image holds.
+      - name: Check the base image
+        id: base
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          DOCKERFILE: images/nextcloud-tenant/Dockerfile
+        run: |
+          set -euo pipefail
+          mapfile -t from < <(grep -E '^FROM[[:space:]]' "$DOCKERFILE")
+          if [[ "${#from[@]}" -ne 1 ]]; then
+            echo "::error file=$DOCKERFILE::expected exactly one FROM line, found ${#from[@]}"
+            exit 1
+          fi
+          if [[ ! "${from[0]}" =~ ^FROM[[:space:]]+(nextcloud:(([0-9]+\.[0-9]+\.[0-9]+)-(fpm|apache))@(sha256:[a-f0-9]{64}))[[:space:]]*$ ]]; then
+            echo "::error file=$DOCKERFILE::the FROM line must be 'FROM nextcloud:<x.y.z>-<fpm|apache>@sha256:<digest>': ${from[0]}"
+            exit 1
+          fi
+          ref="${BASH_REMATCH[1]}"; tag="${BASH_REMATCH[2]}"; version="${BASH_REMATCH[3]}"
+          flavor="${BASH_REMATCH[4]}"; digest="${BASH_REMATCH[5]}"
+          if [[ "$IMAGE_TAG" != "$version"-* ]]; then
+            echo "::error::image_tag '$IMAGE_TAG' must start with '$version-': the base in $DOCKERFILE is Nextcloud $version. For another Nextcloud version, change the FROM line in a PR first."
+            exit 1
+          fi
+          if [[ "$flavor" == fpm && "$IMAGE_TAG" != *fpm* ]] || [[ "$flavor" == apache && "$IMAGE_TAG" == *fpm* ]]; then
+            echo "::error::image_tag '$IMAGE_TAG' does not match the base flavor '$flavor'"
+            exit 1
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -132,6 +165,39 @@ jobs:
             exit 1
           fi
 
+      # The digest in the FROM line wins over the tag, so a wrong pair (the 35.0.5 tag with the
+      # digest of 35.0.4) would build silently on the digest. Read the version out of the image the
+      # digest names, and say whether Docker Hub has moved the tag since.
+      - name: Check that the base digest is the tagged Nextcloud version
+        env:
+          REF: ${{ steps.base.outputs.ref }}
+          TAG: ${{ steps.base.outputs.tag }}
+          VERSION: ${{ steps.base.outputs.version }}
+          DIGEST: ${{ steps.base.outputs.digest }}
+        run: |
+          set -euo pipefail
+          env_lines="$(docker buildx imagetools inspect "nextcloud@$DIGEST" \
+            --format '{{range (index .Image "linux/amd64").Config.Env}}{{println .}}{{end}}')"
+          got="$(sed -n 's/^NEXTCLOUD_VERSION=//p' <<<"$env_lines")"
+          php="$(sed -n 's/^PHP_VERSION=//p' <<<"$env_lines")"
+          if [[ "$got" != "$VERSION" ]]; then
+            echo "::error file=images/nextcloud-tenant/Dockerfile::the digest is Nextcloud '$got', the tag says $VERSION"
+            exit 1
+          fi
+          now="$(docker buildx imagetools inspect "nextcloud:$TAG" --format '{{.Manifest.Digest}}')"
+          {
+            echo "### Base image"
+            echo
+            echo "\`$REF\` (Nextcloud $got, PHP $php)"
+            if [[ "$now" != "$DIGEST" ]]; then
+              echo
+              echo "Docker Hub now publishes \`nextcloud:$TAG\` as \`$now\`. This build keeps the base in the Dockerfile; a newer base is a change of the FROM line (Renovate proposes it)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$now" != "$DIGEST" ]]; then
+            echo "::notice::nextcloud:$TAG has been republished ($now); this build keeps the base fixed in the Dockerfile"
+          fi
+
       # OVH MKS nodes (b3/c3 flavors) are x86_64, so amd64 only — keeps the build fast (the app downloads
       # run under no emulation). Add linux/arm64 here if the cluster ever gains arm nodes.
       - name: Build and push (amd64)
@@ -143,7 +209,6 @@ jobs:
           platforms: linux/amd64
           push: true
           build-args: |
-            NEXTCLOUD_TAG=${{ github.event.inputs.nextcloud_tag }}
             APPS=${{ steps.apps.outputs.list }}
           tags: ${{ env.IMAGE }}:${{ github.event.inputs.image_tag }}
           labels: |

@@ -12,9 +12,8 @@
 #
 # Built + pushed by .github/workflows/build-nextcloud-tenant.yml to
 # ghcr.io/dunetrails/nextcloud-tenant. To build locally instead:
-#   docker build -t ghcr.io/dunetrails/nextcloud-tenant:35.0.2-all-fpm-1 \
-#     --build-arg NEXTCLOUD_TAG=35.0.2-fpm \
-#     --build-arg APPS="calendar contacts notes deck forms polls collectives notify_push onlyoffice user_oidc spreed previewgenerator theming_customcss" \
+#   docker build -t ghcr.io/dunetrails/nextcloud-tenant:35.0.4-all-fpm-9 \
+#     --build-arg APPS="$(sed -e 's/#.*//' images/nextcloud-tenant/apps.txt | xargs)" \
 #     images/nextcloud-tenant
 #
 # APPS lists only NON-shipped apps that the plans use (docs/plans.md). Rules:
@@ -27,22 +26,32 @@
 #     33 for the whole NC34 cycle, which is why it was dropped). Add "tasks" here and to the plan
 #     app lists in the ApplicationSet if a plan wants it.
 #
-# Pin NEXTCLOUD_TAG to the SAME version as the migration Job / the version you are upgrading to.
-#
-# FLAVOR (apache vs fpm): this single Dockerfile builds BOTH web-tier flavors — the only
-# difference is the base tag you pass. The app baking + PHP ini baking below are flavor-agnostic.
-#   - fpm (default)    : NEXTCLOUD_TAG=35.0.2-fpm     -> publish e.g. :35.0.2-all-fpm-1
-#   - apache (opt-in)  : NEXTCLOUD_TAG=35.0.2-apache  -> publish e.g. :35.0.2-all-1   (mod_php)
-# All three tenants run the fpm flavor (docs/ha-nextcloud-fpm.md), so fpm is the default here
-# and in the workflow's nextcloud_tag input; keep both in sync.
+# FLAVOR (apache vs fpm): the base in the FROM line decides the web-tier flavor. The app baking
+# and PHP ini baking below are flavor-agnostic.
+#   - fpm    : FROM nextcloud:<version>-fpm@sha256:...     -> publish e.g. :35.0.4-all-fpm-1
+#   - apache : FROM nextcloud:<version>-apache@sha256:...  -> publish e.g. :35.0.4-all-1   (mod_php)
+# All three tenants run the fpm flavor (docs/ha-nextcloud-fpm.md), so the FROM line is the fpm base.
 # The chart selects the flavor per tenant via stateless.webServer (apache|fpm); the fpm flavor
 # adds an nginx sidecar in front of php-fpm (docs/ha-nextcloud-fpm.md). Point stateless.image at
 # the tag whose flavor matches stateless.webServer.
 
 # PHP2Shell (CVE-2026-109618/CVE-2026-109619): 35.0.1 and older bases ship PHP 8.5.11, which is
 # vulnerable. Build from 35.0.2-fpm (PHP 8.5.12) or newer.
-ARG NEXTCLOUD_TAG=35.0.4-fpm
-FROM nextcloud:${NEXTCLOUD_TAG}
+#
+# THE BASE IS FIXED BY ITS DIGEST. Docker Hub republishes a tag such as 35.0.4-fpm in place (a new
+# PHP patch, OS packages), so the tag alone is not one image: 35.0.4-fpm was PHP 8.5.13 on
+# 2026-12-10 and PHP 8.5.14 on 2026-12-17. With the digest, a rebuild for a change of our own
+# keeps the base the tenants already run, and a newer base is a line changed in a PR.
+#   - A republished base (same tag, new digest) or a new Nextcloud patch: Renovate opens a PR
+#     "Nextcloud tenant base image" that changes this line. Merging it changes no tenant; the next
+#     image built from main has the new base. Treat that image as an update
+#     (docs/nextcloud-upgrade.md).
+#   - By hand: `docker buildx imagetools inspect nextcloud:<tag>` prints the digest.
+#   - Tag and digest must agree: the build workflow compares the digest's Nextcloud version with
+#     the tag and with image_tag.
+# Keep the Nextcloud version the SAME as the version you are upgrading to (the migrate Job takes
+# it from the image).
+FROM nextcloud:35.0.4-fpm@sha256:418a857f2bc7e89fc74043f34f270d4a29b3ddeed5d3e746c60843efa0a53c6c
 
 # Space-separated app ids to bake in. Keep this aligned with the tenant's plan app set
 # (docs/plans.md). ExApps (app_api) are intentionally NOT included.
